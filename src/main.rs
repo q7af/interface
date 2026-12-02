@@ -3,7 +3,10 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-// Mensagens que a thread de download pode enviar para a interface
+// Configuração específica para Windows: oculta a janela de console preta ao rodar o app
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
 #[derive(Debug)]
 enum MensagemDownload {
     Status(String),
@@ -27,7 +30,7 @@ fn main() -> eframe::Result<()> {
 
 struct DownloaderApp {
     url: String,
-    formato_selecionado: usize, // 0: MP4, 1: MKV, 2: MP3
+    formato_selecionado: usize,
     e_playlist: bool,
     status_mensagem: String,
     em_progresso: bool,
@@ -52,7 +55,6 @@ impl Default for DownloaderApp {
 
 impl eframe::App for DownloaderApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 1. Verifica mensagens da thread de download em segundo plano
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 MensagemDownload::Status(texto) => {
@@ -65,7 +67,6 @@ impl eframe::App for DownloaderApp {
             }
         }
 
-        // 2. Mantém a interface fluida redesenhando enquanto o download ocorre
         if self.em_progresso {
             ctx.request_repaint();
         }
@@ -76,7 +77,6 @@ impl eframe::App for DownloaderApp {
             ui.separator();
             ui.add_space(10.0);
 
-            // Campo de URL
             ui.label("URL do Vídeo ou Playlist:");
             ui.add(
                 egui::TextEdit::singleline(&mut self.url)
@@ -84,18 +84,15 @@ impl eframe::App for DownloaderApp {
             );
             ui.add_space(15.0);
 
-            // Seleção de Formato
             ui.label("Formato de Saída:");
             ui.radio_value(&mut self.formato_selecionado, 0, "MP4 (Vídeo Alta Qualidade)");
             ui.radio_value(&mut self.formato_selecionado, 1, "MKV (Múltiplas legendas/áudios)");
             ui.radio_value(&mut self.formato_selecionado, 2, "MP3 (Apenas Áudio)");
             ui.add_space(15.0);
 
-            // Checkbox para Playlist
             ui.checkbox(&mut self.e_playlist, "Baixar Playlist Completa");
             ui.add_space(20.0);
 
-            // Botões de Ação
             ui.horizontal(|ui| {
                 let btn_texto = if self.em_progresso { "Baixando..." } else { "📥 Iniciar Download" };
                 if ui.add_enabled(!self.em_progresso, egui::Button::new(btn_texto)).clicked() {
@@ -115,7 +112,6 @@ impl eframe::App for DownloaderApp {
             ui.separator();
             ui.add_space(10.0);
 
-            // Caixa de Status
             ui.label("Status:");
             ui.colored_label(
                 if self.em_progresso { egui::Color32::YELLOW } else { egui::Color32::LIGHT_GREEN },
@@ -126,6 +122,19 @@ impl eframe::App for DownloaderApp {
 }
 
 impl DownloaderApp {
+    fn criar_comando(programa: &str) -> Command {
+        let cmd = Command::new(programa);
+        
+        // No Windows, oculta a janela de console do CMD/PowerShell ao chamar o yt-dlp
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        
+        cmd
+    }
+
     fn iniciar_thread_download(&mut self) {
         self.em_progresso = true;
         self.status_mensagem = String::from("A iniciar download em background...");
@@ -135,11 +144,10 @@ impl DownloaderApp {
         let playlist = self.e_playlist;
         let tx = self.tx.clone();
 
-        // Executa em thread separada para não congelar a interface gráfica
         thread::spawn(move || {
             let _ = tx.send(MensagemDownload::Status(String::from("A baixar... Por favor, aguarde.")));
 
-            let mut cmd = Command::new("yt-dlp");
+            let mut cmd = Self::criar_comando("yt-dlp");
 
             if let Some(pasta_downloads) = dirs::download_dir() {
                 if let Some(caminho_str) = pasta_downloads.to_str() {
@@ -190,7 +198,7 @@ impl DownloaderApp {
 
     fn atualizar_ytdlp(&mut self) {
         self.status_mensagem = String::from("A verificar atualizações do yt-dlp...");
-        let status = Command::new("yt-dlp").arg("-U").status();
+        let status = Self::criar_comando("yt-dlp").arg("-U").status();
 
         match status {
             Ok(s) if s.success() => {
